@@ -71,6 +71,9 @@ ul.rules li{margin-bottom:6px}
 table.hist{width:100%;border-collapse:collapse;font-size:14px}
 table.hist th,table.hist td{border-bottom:1px solid var(--line);padding:6px 4px;text-align:left}
 .pkgsel{width:100%;font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+label.chk{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:-4px 0 16px;cursor:pointer;font-weight:600}
+label.chk small{font-weight:400}
+.src{font-size:12px;color:var(--muted);width:100%}
 .choice label.off{opacity:.4;pointer-events:none}
 .resume{border:1px solid var(--warn);background:var(--warn-soft);border-radius:10px;padding:12px;margin-bottom:12px}
 
@@ -204,6 +207,7 @@ table.cat td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:
         <label><input type="radio" name="mode" value="ujian" checked>Simulasi ujian<small>Pakai timer, hasil di akhir</small></label>
         <label><input type="radio" name="mode" value="latihan">Latihan<small>Tanpa timer, jawaban langsung terlihat</small></label>
       </div>
+      <label class="chk" id="shuffleRow"><input type="checkbox" id="shuffleChk"> Acak urutan soal <small class="muted">(tetap urut per bagian: TWK → TIU → TKP)</small></label>
       <h2>Bagian</h2>
       <div class="choice" id="partBox"></div>
       <button class="btn primary" id="startBtn" style="width:100%;padding:12px">Mulai</button>
@@ -279,8 +283,46 @@ const DATA = {"pass": {"TWK": 65, "TIU": 80, "TKP": 166}, "packages": [{"id": "t
 const L = ["A","B","C","D","E"];
 const PKGS = DATA.packages;
 const pkgById = Object.fromEntries(PKGS.map(p => [p.id, p]));
+const qIndex = Object.fromEntries(PKGS.map(p => [p.id, Object.fromEntries(p.questions.map(q => [q.no, q]))]));
+
+/* ---------- try out acak: soal diambil acak dari semua paket, tetap per bagian ---------- */
+const SECS = ["TWK","TIU","TKP"];
+const MIX_N = {TWK: 30, TIU: 35, TKP: 45};          // komposisi SKD resmi
+const POOL = {TWK: [], TIU: [], TKP: []};
+(function(){
+  const seen = new Set();
+  PKGS.forEach(p => p.questions.forEach(q => {
+    if (q.sec === "TKP" ? !q.weights : !q.key) return;   // hanya soal yang bisa dinilai
+    const k = q.image ? p.id + ":" + q.no
+      : (q.stem + "|" + (q.options || []).join("|")).toLowerCase().replace(/[^a-z0-9|]/g, "").slice(0, 160);
+    if (seen.has(k)) return;                              // buang soal kembar antarpaket
+    seen.add(k);
+    POOL[q.sec].push([p.id, q.no]);
+  }));
+})();
+function shuffle(a){
+  for (let i = a.length - 1; i > 0; i--){ const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+function drawMix(){
+  return SECS.flatMap(s => shuffle(POOL[s].slice()).slice(0, MIX_N[s]));
+}
+function makeMix(refs){
+  const qs = refs.map(([pid, no], i) => {
+    const q = Object.assign({}, qIndex[pid][no]);
+    delete q.cat;
+    q.no = i + 1;
+    q.src = `${pkgById[pid].title} · no. ${no}`;
+    return q;
+  });
+  return {id: "mix", title: "Try Out Acak", group: "ACAK", minutes: 100, questions: qs, refs,
+          source: `diambil acak dari ${PKGS.length} paket`};
+}
+pkgById.mix = makeMix(drawMix());
+
 let PKG, Q, byNo;
-function setPkg(id){
+function setPkg(id, refs){
+  if (id === "mix") pkgById.mix = makeMix(refs || drawMix());
   PKG = pkgById[id] || PKGS[0];
   Q = PKG.questions;
   byNo = Object.fromEntries(Q.map(q => [q.no, q]));
@@ -326,7 +368,7 @@ function show(id){
 function buildPicker(){
   const total = PKGS.reduce((a,p) => a + p.questions.length, 0);
   $("libInfo").textContent = `${PKGS.length} paket · ${total.toLocaleString("id-ID")} soal`;
-  let h = "";
+  let h = `<optgroup label="Acak dari semua paket"><option value="mix">🎲 Try Out Acak (110 soal: 30 TWK, 35 TIU, 45 TKP)</option></optgroup>`;
   Object.keys(GROUPS).forEach(g => {
     const ps = PKGS.filter(p => p.group === g);
     if (!ps.length) return;
@@ -346,10 +388,16 @@ function renderPkgInfo(){
   ["TWK","TIU","TKP"].forEach(s => $("c"+s).textContent = c[s]);
   const w = p.questions.filter(q => q.sec === "TKP" && q.weights).length;
   const ex = p.questions.filter(q => q.explain).length;
-  let note = `Sumber: ${p.source}.`;
-  if (c.TKP) note += ` Bobot TKP tersedia untuk ${w} dari ${c.TKP} soal.`;
-  note += ` Pembahasan: ${ex} soal.`;
+  let note;
+  if (p.id === "mix") {
+    note = `Soal diambil acak dari ${PKGS.length} paket (tersedia ${POOL.TWK.length} TWK, ${POOL.TIU.length} TIU, ${POOL.TKP.length} TKP berbobot). Susunannya berbeda setiap kali mulai, tetap urut TWK → TIU → TKP.`;
+  } else {
+    note = `Sumber: ${p.source}.`;
+    if (c.TKP) note += ` Bobot TKP tersedia untuk ${w} dari ${c.TKP} soal.`;
+    note += ` Pembahasan: ${ex} soal.`;
+  }
   $("pkgNote").textContent = note;
+  $("shuffleRow").classList.toggle("hidden", p.id === "mix");
   const parts = [["ALL","Semua", p.questions.length], ["TWK","TWK",c.TWK], ["TIU","TIU",c.TIU], ["TKP","TKP",c.TKP]];
   const cur = (document.querySelector("input[name=part]:checked") || {}).value || "ALL";
   $("partBox").innerHTML = parts.map(([v,l,n]) => `<label class="${n ? "" : "off"}"><input type="radio" name="part" value="${v}" ${n ? "" : "disabled"} ${(v === cur && n) ? "checked" : ""}>${l}<small>${n ? `${n} soal · ${partMinutes(p, n)} menit` : "tidak ada"}</small></label>`).join("");
@@ -379,13 +427,18 @@ function renderHome(){
 $("startBtn").onclick = () => {
   const mode = document.querySelector("input[name=mode]:checked").value;
   const part = document.querySelector("input[name=part]:checked").value;
-  setPkg($("pkgSel").value);
-  const nos = Q.filter(q => part === "ALL" || q.sec === part).map(q => q.no);
-  S = {pkg: PKG.id, mode, part, nos, idx: 0, answers: {}, flags: {}, startedAt: Date.now(),
+  setPkg($("pkgSel").value);                       // untuk "mix": undian soal baru
+  const shuf = PKG.id !== "mix" && $("shuffleChk").checked;
+  store.set("tryout-cpns:shuffle", $("shuffleChk").checked);
+  const nos = SECS.filter(s => part === "ALL" || s === part).flatMap(s => {
+    const n = Q.filter(q => q.sec === s).map(q => q.no);
+    return shuf ? shuffle(n) : n;                    // acak di dalam bagian, urutan bagian tetap
+  });
+  S = {pkg: PKG.id, mix: PKG.refs, mode, part, nos, idx: 0, answers: {}, flags: {}, startedAt: Date.now(),
        endsAt: Date.now() + partMinutes(PKG, nos.length) * 60000, finished: false};
   save(); startExam();
 };
-$("resumeBtn").onclick = () => { S = store.get(STORE); setPkg(S.pkg); startExam(); };
+$("resumeBtn").onclick = () => { S = store.get(STORE); setPkg(S.pkg, S.mix); startExam(); };
 $("discardBtn").onclick = () => { if (confirm("Buang pengerjaan yang belum selesai?")) { store.del(STORE); renderHome(); } };
 
 function save(){ if (S) store.set(STORE, S); }
@@ -461,7 +514,7 @@ function renderQ(){
   const no = S.nos[S.idx], q = byNo[no], chosen = S.answers[no];
   const reveal = S.mode === "latihan" && chosen != null;
   $("qCard").innerHTML =
-    `<div class="qhead"><span class="qno">Soal ${no}</span><span class="tag">${q.sec}</span>${q.cat ? `<span class="muted" style="font-size:13px">${esc(q.cat)}</span>` : ""}<div class="spacer"></div><span class="muted" style="font-size:13px">${S.idx+1} / ${S.nos.length}</span></div>` +
+    `<div class="qhead"><span class="qno">Soal ${no}</span><span class="tag">${q.sec}</span>${q.cat ? `<span class="muted" style="font-size:13px">${esc(q.cat)}</span>` : ""}<div class="spacer"></div><span class="muted" style="font-size:13px">${S.idx+1} / ${S.nos.length}</span>${q.src ? `<span class="src">Sumber: ${esc(q.src)}</span>` : ""}</div>` +
     qBody(q) + optsHtml(q, chosen, reveal, true) + (reveal ? feedbackHtml(q, chosen) : "") +
     `<div class="navrow">
       <button class="btn" id="prevBtn" ${S.idx === 0 ? "disabled" : ""}>← Sebelumnya</button>
@@ -617,7 +670,7 @@ function renderReview(){
   $("revList").innerHTML = list.length ? list.map(n => {
     const q = byNo[n], a = S.answers[n], st = status(n);
     const badge = st === "benar" ? `<span class="badge ok">Benar</span>` : st === "salah" ? `<span class="badge bad">Salah</span>` : st === "kosong" ? `<span class="badge na">Kosong</span>` : `<span class="badge na">Dijawab ${L[a]}</span>`;
-    return `<div class="rev"><div class="qhead"><span class="qno">Soal ${n}</span><span class="tag">${q.sec}</span>${badge}${q.cat?`<span class="muted" style="font-size:13px">${esc(q.cat)}</span>`:""}</div>${qBody(q)}${optsHtml(q, a, true, false)}${feedbackHtml(q, a)}</div>`;
+    return `<div class="rev"><div class="qhead"><span class="qno">Soal ${n}</span><span class="tag">${q.sec}</span>${badge}${q.cat?`<span class="muted" style="font-size:13px">${esc(q.cat)}</span>`:""}${q.src ? `<span class="src">Sumber: ${esc(q.src)}</span>` : ""}</div>${qBody(q)}${optsHtml(q, a, true, false)}${feedbackHtml(q, a)}</div>`;
   }).join("") : `<p class="muted">Tidak ada soal pada filter ini.</p>`;
   show("review");
 }
@@ -626,7 +679,8 @@ function renderReview(){
 (function boot(){
   buildPicker();
   const saved = store.get(STORE);
-  if (saved && saved.finished && pkgById[saved.pkg]){ S = saved; setPkg(S.pkg); renderHome(); renderResult(); return; }
+  try { $("shuffleChk").checked = !!store.get("tryout-cpns:shuffle"); } catch(e){}
+  if (saved && saved.finished && pkgById[saved.pkg]){ S = saved; setPkg(S.pkg, S.mix); renderHome(); renderResult(); return; }
   renderHome();
 })();
 </script>
